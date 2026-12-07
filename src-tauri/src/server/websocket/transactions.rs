@@ -1,12 +1,40 @@
 use super::common::{db_error, CallError};
-use crate::entities::{chargers, connectors, ocpp_transactions, sessions};
-use chrono::Utc;
+use crate::entities::{chargers, connectors, credentials, ocpp_transactions, sessions};
+use chrono::{DateTime, NaiveDate, Utc};
 use rust_ocpp::v1_6::messages;
 use sea_orm::{
     ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
 };
 use serde_json::{json, Value};
 use uuid::Uuid;
+
+pub(super) async fn is_credential_valid(
+    db: &DatabaseConnection,
+    id_tag: &str,
+) -> Result<bool, CallError> {
+    let rows = credentials::Entity::find()
+        .all(db)
+        .await
+        .map_err(db_error)?;
+    let now = Utc::now();
+    Ok(rows.into_iter().any(|credential| {
+        if !credential.id_tag.eq_ignore_ascii_case(id_tag)
+            || !credential.status.eq_ignore_ascii_case("Active")
+            || credential.revoked_at.is_some()
+        {
+            return false;
+        }
+        credential.expires_at.as_deref().map_or(true, |expiry| {
+            if let Ok(timestamp) = DateTime::parse_from_rfc3339(expiry) {
+                timestamp > now
+            } else if let Ok(date) = NaiveDate::parse_from_str(expiry, "%Y-%m-%d") {
+                date >= now.date_naive()
+            } else {
+                false
+            }
+        })
+    }))
+}
 pub(super) async fn update_status(
     db: &DatabaseConnection,
     charger_id: &str,
@@ -155,6 +183,9 @@ pub(super) async fn start_transaction(
     charger_id: &str,
     request: messages::start_transaction::StartTransactionRequest,
 ) -> Result<Value, CallError> {
+    if !is_credential_valid(db, &request.id_tag).await? {
+        return Ok(json!({"transactionId":0,"idTagInfo":{"status":"Invalid"}}));
+    }
     let connector = connectors::Entity::find()
         .filter(connectors::Column::ChargerId.eq(charger_id))
         .filter(connectors::Column::ConnectorNumber.eq(request.connector_id as i64))

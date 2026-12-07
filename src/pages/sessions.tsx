@@ -34,57 +34,80 @@ export default function Sessions() {
   const today = new Date();
   const todaySessions = sessions.filter((session) => {
     const start = new Date(session.start_time);
-    return !Number.isNaN(start.getTime()) && start.toDateString() === today.toDateString();
+    return (
+      !Number.isNaN(start.getTime()) &&
+      start.toDateString() === today.toDateString()
+    );
   });
-  const energyToday = todaySessions.reduce((total, session) => total + session.last_energy_wh / 1000, 0);
-  const activeSessions = sessions.filter((session) => session.status === "Active").length;
+  const energyToday = todaySessions.reduce(
+    (total, session) => total + session.last_energy_wh / 1000,
+    0,
+  );
+  const activeSessions = sessions.filter(
+    (session) => session.status === "Active",
+  ).length;
   const chargerLabel = (sessionCharger: string) => {
     const id = sessionCharger.split(" · ")[0];
-    const charger = chargers.find((item) => item.id === id || item.ocpp_identity === id);
-    return charger ? `${charger.ocpp_identity} · ${charger.name}` : sessionCharger;
+    const charger = chargers.find(
+      (item) => item.id === id || item.ocpp_identity === id,
+    );
+    return charger
+      ? `${charger.ocpp_identity} · ${charger.name}`
+      : sessionCharger;
   };
   const formatDateTime = (value: string) => {
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? "Time unavailable"
-      : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(date);
+      : new Intl.DateTimeFormat(undefined, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        }).format(date);
   };
   const formatDuration = (session: Session) => {
     const start = new Date(session.start_time).getTime();
     const isActive = /^(active|charging)$/i.test(session.status);
     const end = isActive ? clock : new Date(session.end_time).getTime();
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return session.duration;
+    if (!Number.isFinite(start) || !Number.isFinite(end))
+      return session.duration;
     const totalSeconds = Math.max(0, Math.floor((end - start) / 1_000));
     const minutes = Math.floor(totalSeconds / 60);
     const seconds = totalSeconds % 60;
     return `${minutes} min ${String(seconds).padStart(2, "0")} sec`;
   };
-  const accessMethod = (origin: string) => ({
-    mobile_app: "Mobile app",
-    rfid_card: "RFID card",
-    fleet_portal: "Fleet portal",
-    charger: "Charger initiated",
-  }[origin] ?? origin.replace(/_/g, " "));
-  const credentialLabel = (value: string) => value ? `•••• ${value.slice(-4)}` : "No credential recorded";
-  const sessionReference = (id: string) => `Session ${id.slice(-6).toUpperCase()}`;
-  const stopReasonLabel = (reason: string) => ({
-    None: "Not provided",
-    EVDisconnected: "Vehicle disconnected",
-    EVCommunicationLost: "Vehicle communication lost",
-    HardReset: "Hard reset",
-    Local: "Stopped at charger",
-    Other: "Other reason",
-    PowerLoss: "Power loss",
-    Reboot: "Charger rebooted",
-    Remote: "Stopped remotely",
-    SoftReset: "Soft reset",
-    UnlockCommand: "Connector unlocked",
-    DeAuthorized: "Authorization withdrawn",
-  }[reason] ?? reason.replace(/([a-z])([A-Z])/g, "$1 $2"));
+  const accessMethod = (origin: string) =>
+    ({
+      mobile_app: "Mobile app",
+      rfid_card: "RFID card",
+      fleet_portal: "Fleet portal",
+      charger: "Charger initiated",
+    })[origin] ?? origin.replace(/_/g, " ");
+  const credentialLabel = (value: string) =>
+    value ? `•••• ${value.slice(-4)}` : "No credential recorded";
+  const sessionReference = (id: string) =>
+    `Session ${id.slice(-6).toUpperCase()}`;
+  const stopReasonLabel = (reason: string) =>
+    ({
+      None: "Not provided",
+      EVDisconnected: "Vehicle disconnected",
+      EVCommunicationLost: "Vehicle communication lost",
+      HardReset: "Hard reset",
+      Local: "Stopped at charger",
+      Other: "Other reason",
+      PowerLoss: "Power loss",
+      Reboot: "Charger rebooted",
+      Remote: "Stopped remotely",
+      SoftReset: "Soft reset",
+      UnlockCommand: "Connector unlocked",
+      DeAuthorized: "Authorization withdrawn",
+    })[reason] ?? reason.replace(/([a-z])([A-Z])/g, "$1 $2");
   const formatCost = (session: Session) => {
     if (session.cost_value == null || !session.currency) return session.cost;
     try {
-      return new Intl.NumberFormat(undefined, { style: "currency", currency: session.currency }).format(session.cost_value);
+      return new Intl.NumberFormat(undefined, {
+        style: "currency",
+        currency: session.currency,
+      }).format(session.cost_value);
     } catch {
       return `${session.currency} ${session.cost_value.toFixed(2)}`;
     }
@@ -92,8 +115,12 @@ export default function Sessions() {
   const [tab, setTab] = useState("All sessions");
   const [selectedSession, setSelectedSession] = useState<Session | null>(null);
   const currentSelectedSession = selectedSession
-    ? sessions.find((session) => session.id === selectedSession.id) ?? selectedSession
+    ? (sessions.find((session) => session.id === selectedSession.id) ??
+      selectedSession)
     : null;
+  const selectedConnectorLabel = currentSelectedSession
+    ? `Connector ${currentSelectedSession.connector_number || "—"}`
+    : "";
   const rows = sessions.filter(
     (s) =>
       tab === "All sessions" ||
@@ -125,7 +152,11 @@ export default function Sessions() {
           value={`${energyToday.toLocaleString(undefined, { minimumFractionDigits: 3, maximumFractionDigits: 3 })} kWh`}
           detail="kWh delivered today"
         />
-        <MetricCard label="Active now" value={String(activeSessions)} detail="Currently charging" />
+        <MetricCard
+          label="Active now"
+          value={String(activeSessions)}
+          detail="Currently charging"
+        />
       </section>
       <section className="rounded-xl border p-5 sm:p-6">
         <SectionTitle
@@ -175,13 +206,17 @@ export default function Sessions() {
                       {s.status === "Active" && s.power !== "—" && (
                         <span className="size-2 animate-pulse rounded-full bg-primary" />
                       )}
-                      {s.status === "Active" && s.power === "—" ? "Waiting for meter data" : s.power}
+                      {s.status === "Active" && s.power === "—"
+                        ? "Waiting for meter data"
+                        : s.power}
                     </span>
                     {s.status === "Active" && s.power !== "—" && (
                       <span className="ml-2 text-xs text-primary">Live</span>
                     )}
                   </td>
-                  <td className="py-4 font-mono tabular-nums">{formatCost(s)}</td>
+                  <td className="py-4 font-mono tabular-nums">
+                    {formatCost(s)}
+                  </td>
                   <td className="py-4">
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ${s.status === "Active" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground"}`}
@@ -203,7 +238,10 @@ export default function Sessions() {
               ))}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={7} className="py-12 text-center text-sm text-muted-foreground">
+                  <td
+                    colSpan={7}
+                    className="py-12 text-center text-sm text-muted-foreground"
+                  >
                     No sessions to show in this view yet.
                   </td>
                 </tr>
@@ -229,23 +267,58 @@ export default function Sessions() {
                 <DrawerTitle className="mt-2 text-xl">
                   {chargerLabel(currentSelectedSession.charger)}
                 </DrawerTitle>
-                <DrawerDescription>Connector {currentSelectedSession.connector_number || "—"} · {accessMethod(currentSelectedSession.origin)}</DrawerDescription>
+                <DrawerDescription>
+                  {selectedConnectorLabel} ·{" "}
+                  {accessMethod(currentSelectedSession.origin)}
+                </DrawerDescription>
               </DrawerHeader>
               <div className="flex-1 space-y-5 overflow-y-auto px-6 py-6">
                 <div className="grid grid-cols-2 gap-3">
                   {[
                     ["Session", sessionReference(currentSelectedSession.id)],
-                    ["Connector", String(currentSelectedSession.connector_number || "—")],
-                    ["Access method", accessMethod(currentSelectedSession.origin)],
-                    ["Credential", credentialLabel(currentSelectedSession.user)],
-                    ["Started", formatDateTime(currentSelectedSession.start_time)],
-                    ["Last meter update", currentSelectedSession.last_reading_at ? formatDateTime(currentSelectedSession.last_reading_at) : "Waiting for meter data"],
+                    ["Connector", selectedConnectorLabel],
+                    [
+                      "Access method",
+                      accessMethod(currentSelectedSession.origin),
+                    ],
+                    [
+                      "Credential",
+                      credentialLabel(currentSelectedSession.user),
+                    ],
+                    [
+                      "Started",
+                      formatDateTime(currentSelectedSession.start_time),
+                    ],
+                    [
+                      "Last meter update",
+                      currentSelectedSession.last_reading_at
+                        ? formatDateTime(currentSelectedSession.last_reading_at)
+                        : "Waiting for meter data",
+                    ],
                     ["Duration", formatDuration(currentSelectedSession)],
                     ["Energy delivered", currentSelectedSession.energy],
-                    ["Power", currentSelectedSession.power === "—" && currentSelectedSession.status === "Active" ? "Waiting for meter data" : currentSelectedSession.power],
+                    [
+                      "Power",
+                      currentSelectedSession.power === "—" &&
+                      currentSelectedSession.status === "Active"
+                        ? "Waiting for meter data"
+                        : currentSelectedSession.power,
+                    ],
                     ["Current cost", formatCost(currentSelectedSession)],
-                    ["Status", currentSelectedSession.status === "Active" ? "Charging" : "Completed"],
-                    ...(currentSelectedSession.status === "Completed" ? [["Stop reason", stopReasonLabel(currentSelectedSession.stop_reason)]] : []),
+                    [
+                      "Status",
+                      currentSelectedSession.status === "Active"
+                        ? "Charging"
+                        : "Completed",
+                    ],
+                    ...(currentSelectedSession.status === "Completed"
+                      ? [
+                          [
+                            "Stop reason",
+                            stopReasonLabel(currentSelectedSession.stop_reason),
+                          ],
+                        ]
+                      : []),
                   ].map(([label, value]) => (
                     <div key={label} className="rounded-xl border p-3">
                       <p className="text-xs text-muted-foreground">{label}</p>

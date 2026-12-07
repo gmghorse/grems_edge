@@ -28,6 +28,8 @@ pub struct Charger {
     pub connector_count: i64,
     pub connector_types: String,
     pub power: Option<f64>,
+    pub location: Option<String>,
+    pub qr_codes: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -37,10 +39,12 @@ pub struct ChargerUpdate {
     pub model: Option<String>,
     pub auth_password: Option<String>,
     pub name: Option<String>,
+    pub location: Option<String>,
     pub connector_count: Option<i64>,
     pub connector_types: Option<String>,
     #[serde(default)]
     pub connectors: Option<Vec<Connector>>,
+    pub qr_codes: Option<String>,
 }
 
 impl From<charger_entity::Model> for Charger {
@@ -63,6 +67,8 @@ impl From<charger_entity::Model> for Charger {
             connector_count: m.connector_count,
             connector_types: m.connector_types,
             power: m.power,
+            location: m.location,
+            qr_codes: m.qr_codes,
         }
     }
 }
@@ -74,10 +80,12 @@ impl From<charger_entity::Model> for ChargerUpdate {
             vendor: Option::from(m.vendor),
             model: Option::from(m.model),
             auth_password: None,
+            location: Option::from(m.location),
             name: Option::from(m.name),
             connector_types: Option::from(m.connector_types),
             connector_count: Option::from(m.connector_count),
             connectors: None,
+            qr_codes: Option::from(m.qr_codes),
         }
     }
 }
@@ -138,7 +146,10 @@ pub async fn create_charger(
         vendor: Set(charger.vendor),
         model: Set(charger.model),
         firmware_version: Set(charger.firmware_version),
-        auth_password_hash: Set(charger.auth_password.map(|password| hash_password(&password)).transpose()?),
+        auth_password_hash: Set(charger
+            .auth_password
+            .map(|password| hash_password(&password))
+            .transpose()?),
         is_active: Set(charger.is_active),
         is_online: Set(charger.is_online),
         last_heartbeat_at: Set(charger.last_heartbeat_at),
@@ -182,8 +193,19 @@ pub async fn update_charger(
         active.name = Set(name);
     }
 
-    if let Some(password) = charger.auth_password.filter(|password| !password.is_empty()) {
+    if let Some(password) = charger
+        .auth_password
+        .filter(|password| !password.is_empty())
+    {
         active.auth_password_hash = Set(Some(hash_password(&password)?));
+    }
+
+    if let Some(location) = charger.location.filter(|location| !location.is_empty()) {
+        active.location = Set(Some(location))
+    }
+
+    if let Some(qr_codes) = charger.qr_codes.filter(|code| !code.is_empty()) {
+        active.qr_codes = Set(Some(qr_codes));
     }
 
     if let Some(types) = charger.connector_types.as_ref() {

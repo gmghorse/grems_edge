@@ -3,30 +3,17 @@ import {CheckIcon, FloppyDiskIcon, HardDrivesIcon, PaintBrushIcon, WifiHighIcon}
 import {PageHeader, SectionTitle} from "@/components/PageHeader";
 import {Button} from "@/components/ui/button";
 import {Switch} from "@/components/ui/switch";
-import {Input} from "@headlessui/react";
-import {useChargerModelStore} from "@/store/charger-model-store";
 
 const ToggleRow = ({title, detail, checked, onChange}: {title: string; detail: string; checked: boolean; onChange: (value: boolean) => void}) => <div className="flex items-center justify-between gap-4 py-4"><div><p className="text-sm font-medium">{title}</p><p className="mt-1 text-xs text-muted-foreground">{detail}</p></div><Switch checked={checked} onCheckedChange={onChange}/></div>;
 export default function Settings() {
     const [saved, setSaved] = useState(false);
     const [darkTheme, setDarkTheme] = useState(() => document.documentElement.classList.contains("dark"));
-    const models = useChargerModelStore(state => state.models);
-    const addModel = useChargerModelStore(state => state.addModel);
-    const [modelName, setModelName] = useState("");
     const updateTheme = (enabled: boolean) => {
         document.documentElement.classList.toggle("dark", enabled);
         localStorage.setItem("grems-edge-theme", enabled ? "dark" : "light");
         setDarkTheme(enabled);
         setSaved(false);
     };
-    const saveModel = () => {
-        const value = modelName.trim();
-        if (!value || models.some(model => model.toLowerCase() === value.toLowerCase())) return;
-        addModel(value);
-        setModelName("");
-        setSaved(false);
-    };
-
     return <main className="mx-auto w-full max-w-6xl space-y-7 p-4 sm:p-6 lg:p-8">
         <PageHeader eyebrow="Edge server" title="Settings" description="Configure this station and its local edge server." action={<Button onClick={() => setSaved(true)}><FloppyDiskIcon/> Save changes</Button>}/>
         {saved && <div className="flex items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3 text-sm text-primary"><CheckIcon/> Settings saved for this session.</div>}
@@ -52,14 +39,6 @@ export default function Settings() {
             <article className="rounded-xl border p-5 sm:p-6">
                 <div className="flex items-center gap-3"><span className="flex size-10 items-center justify-center rounded-xl bg-primary/10 text-primary"><PaintBrushIcon size={20}/></span><SectionTitle title="Appearance" detail="Choose how the dashboard looks"/></div>
                 <div className="mt-4 divide-y"><ToggleRow title="Dark theme" detail="Use the dark color scheme throughout the app." checked={darkTheme} onChange={updateTheme}/></div>
-            </article>
-            <article className="rounded-xl border p-5 sm:p-6">
-                <SectionTitle title="Charger models" detail="Models available when adding a charger"/>
-                <ul className="mt-4 space-y-2 text-sm">{models.map(model => <li key={model} className="rounded-lg bg-muted/50 px-3 py-2">{model}</li>)}</ul>
-                <div className="mt-4 flex gap-2">
-                    <Input aria-label="New charger model" className="min-w-0 flex-1 rounded-lg border border-input bg-background px-3 py-2 text-sm" placeholder="e.g. GREMS AC 22 kW" value={modelName} onChange={event => setModelName(event.target.value)} onKeyDown={event => {if (event.key === "Enter") {event.preventDefault(); saveModel();}}}/>
-                    <Button variant="outline" onClick={saveModel} disabled={!modelName.trim()}>Add model</Button>
-                </div>
             </article>
         </section>
     </main>;

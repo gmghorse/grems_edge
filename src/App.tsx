@@ -41,6 +41,27 @@ function formatConnectionTime(value: string): string {
   }).format(timestamp);
 }
 
+function parseQrCodes(value: unknown): Record<number, string> {
+  let parsed = value;
+  if (typeof parsed === "string") {
+    try {
+      parsed = JSON.parse(parsed);
+    } catch {
+      return {};
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+
+  return Object.fromEntries(
+    Object.entries(parsed).flatMap(([key, code]) => {
+      const connectorNumber = Number(key);
+      return Number.isInteger(connectorNumber) && typeof code === "string"
+        ? [[connectorNumber, code]]
+        : [];
+    }),
+  );
+}
+
 const navItems = [
   { title: "Home", to: "/", icon: HouseIcon },
   { title: "Chargers", to: "/chargers", icon: ChargingStationIcon },
@@ -69,7 +90,9 @@ function AppLayout() {
       const powerKw =
         useSessionStore
           .getState()
-          .sessions.filter((session) => /^(active|charging)$/i.test(session.status))
+          .sessions.filter((session) =>
+            /^(active|charging)$/i.test(session.status),
+          )
           .reduce(
             (total, session) => total + Math.max(0, session.last_power_w),
             0,
@@ -87,13 +110,11 @@ function AppLayout() {
     type ChargerRecord = {
       charger: Omit<
         Charger,
-        | "connectors"
-        | "status"
-        | "location"
-        | "faultAlerts"
-        | "qrCodes"
-        | "since"
-      >;
+        "connectors" | "status" | "faultAlerts" | "since" | "qrCodes"
+      > & {
+        qr_codes?: unknown;
+        qrCodes?: unknown;
+      };
       connectors: (Omit<Connector, "connector_type"> & {
         connector_type: string;
       })[];
@@ -108,6 +129,7 @@ function AppLayout() {
         setSessions(sessions);
         setChargers(
           records.map(({ charger, connectors }) => {
+            const qrCodes = parseQrCodes(charger.qr_codes ?? charger.qrCodes);
             const normalizedConnectors: Connector[] = connectors.map(
               (connector) => {
                 let connectorTypes: string[];
@@ -122,35 +144,29 @@ function AppLayout() {
                 return { ...connector, connector_type: connectorTypes };
               },
             );
-            // The online flag survives an unclean app shutdown. Trust it only
-            // while the charger has sent a recent OCPP heartbeat.
-            const lastHeartbeat = charger.last_heartbeat_at
-              ? Date.parse(charger.last_heartbeat_at)
-              : Number.NaN;
-            const isRecentlyOnline =
-              charger.is_online === 1 &&
-              Number.isFinite(lastHeartbeat) &&
-              Date.now() - lastHeartbeat <= 2 * 60_000;
-            const status =
-              !isRecentlyOnline
-                ? "Disconnected"
+            // The WebSocket server sets this flag on connection and clears it
+            // when the charger connection closes. Heartbeat time is display
+            // metadata and does not determine whether the charger is online.
+            const isConnected = charger.is_online === 1;
+            const status = !isConnected
+              ? "Disconnected"
+              : normalizedConnectors.some(
+                    (connector) => connector.status === "Faulted",
+                  )
+                ? "Faulted"
                 : normalizedConnectors.some(
-                      (connector) => connector.status === "Faulted",
+                      (connector) => connector.status === "Charging",
                     )
-                  ? "Faulted"
-                  : normalizedConnectors.some(
-                        (connector) => connector.status === "Charging",
-                      )
-                    ? "Charging"
-                    : "Ready";
+                  ? "Charging"
+                  : "Ready";
             return {
               ...charger,
               connectors: normalizedConnectors,
               status,
-              location: charger.name,
+              location: charger.location ?? undefined,
               faultAlerts: true,
-              qrCodes: {},
-              power: isRecentlyOnline
+              qrCodes,
+              power: isConnected
                 ? normalizedConnectors.reduce(
                     (sum, connector) => sum + (connector.power_kw || 0),
                     0,

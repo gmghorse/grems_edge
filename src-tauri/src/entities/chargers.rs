@@ -35,6 +35,10 @@ pub struct Model {
     pub connector_types: String,
     #[sea_orm(column_type = "Double", nullable)]
     pub power: Option<f64>,
+    #[sea_orm(column_type = "Text", nullable)]
+    pub location: Option<String>,
+    #[sea_orm(column_name = "qrCodes", column_type = "Text", nullable)]
+    pub qr_codes: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

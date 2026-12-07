@@ -1,7 +1,7 @@
 use super::{
     common::{call_error, db_error, decode, log_message, CallError},
     meter_values::save_meter_values,
-    transactions::{start_transaction, stop_transaction, update_status},
+    transactions::{is_credential_valid, start_transaction, stop_transaction, update_status},
 };
 use crate::entities::{chargers, connectors, ocpp_transactions, sessions};
 use chrono::Utc;
@@ -119,6 +119,20 @@ pub(super) async fn handle_text_message(
         )
         .await;
     }
+    let reply_is_call_error = serde_json::from_str::<Value>(&reply)
+        .ok()
+        .and_then(|frame| frame.get(0).and_then(Value::as_u64))
+        == Some(4);
+    if matches!(
+        action,
+        "BootNotification" | "StatusNotification" | "StartTransaction" | "StopTransaction"
+    ) || reply_is_call_error
+    {
+        let _ = app.emit(
+            "events-updated",
+            json!({"chargerId":charger_id,"action":action}),
+        );
+    }
     Some(reply)
 }
 
@@ -164,8 +178,13 @@ pub(super) async fn dispatch(
 ) -> Result<Value, CallError> {
     match action {
         "Authorize" => {
-            let _: messages::authorize::AuthorizeRequest = decode(payload)?;
-            Ok(json!({"idTagInfo":{"status":"Accepted"}}))
+            let request: messages::authorize::AuthorizeRequest = decode(payload)?;
+            let status = if is_credential_valid(db, &request.id_tag).await? {
+                "Accepted"
+            } else {
+                "Invalid"
+            };
+            Ok(json!({"idTagInfo":{"status":status}}))
         }
         "BootNotification" => {
             let request: messages::boot_notification::BootNotificationRequest = decode(payload)?;

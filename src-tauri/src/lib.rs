@@ -1,4 +1,4 @@
-use sea_orm::{Database, DatabaseConnection};
+use sea_orm::{Database, DatabaseConnection, EntityTrait};
 use tauri::Manager;
 mod entities;
 mod server;
@@ -31,6 +31,18 @@ pub fn run() {
         .setup(|app| {
             let url = "sqlite://grems_edge.db";
             let db = tauri::async_runtime::block_on(Database::connect(url))?;
+            // Online state describes live WebSocket connections, which cannot
+            // survive an application restart. Clear persisted flags before
+            // serving the frontend so stale state never grants settings access.
+            tauri::async_runtime::block_on(async {
+                crate::entities::chargers::Entity::update_many()
+                    .col_expr(
+                        crate::entities::chargers::Column::IsOnline,
+                        sea_orm::sea_query::Expr::value(0),
+                    )
+                    .exec(&db)
+                    .await
+            })?;
             let server_db = db.clone();
             let server_app = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -49,6 +61,10 @@ pub fn run() {
             server::commands::charger::create_charger,
             server::commands::charger::update_charger,
             server::commands::charger::load_chargers,
+            server::commands::credential::load_credentials,
+            server::commands::credential::create_credential,
+            server::commands::credential::update_credential,
+            server::commands::event::load_events,
             server::commands::session::load_sessions
         ])
         .run(tauri::generate_context!())

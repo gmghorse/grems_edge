@@ -1,5 +1,5 @@
 use super::protocol::handle_text_message;
-use crate::entities::chargers;
+use crate::entities::{chargers, local_audit_log};
 use actix_web::{
     http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL},
     web, App, Error, HttpRequest, HttpServer,
@@ -7,7 +7,9 @@ use actix_web::{
 use actix_ws::Message;
 use chrono::Utc;
 use futures_util::StreamExt;
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter,
+};
 use serde_json::json;
 use tauri::{AppHandle, Emitter};
 pub(super) async fn charger_ws(
@@ -52,7 +54,11 @@ pub(super) async fn charger_ws(
                     return None;
                 }
                 let parsed_hash = PasswordHash::new(password_hash).ok()?;
-                Some(Argon2::default().verify_password(password.as_bytes(), &parsed_hash).is_ok())
+                Some(
+                    Argon2::default()
+                        .verify_password(password.as_bytes(), &parsed_hash)
+                        .is_ok(),
+                )
             })
             .unwrap_or(false);
         if !valid_credentials {
@@ -71,6 +77,7 @@ pub(super) async fn charger_ws(
     }
 
     let charger_id = charger.id;
+    let charger_identity = charger.ocpp_identity;
     let (response, mut session, mut stream) =
         actix_ws::handle_with_protocols(&req, body, &["ocpp1.6"])?;
     actix_web::rt::spawn(async move {
@@ -115,11 +122,27 @@ pub(super) async fn charger_ws(
             )
             .col_expr(
                 chargers::Column::UpdatedAt,
-                sea_orm::sea_query::Expr::value(now),
+                sea_orm::sea_query::Expr::value(now.clone()),
             )
             .filter(chargers::Column::Id.eq(charger_id.clone()))
             .exec(db.get_ref())
             .await;
+        let details = json!({ "charger_identity": charger_identity }).to_string();
+        let _ = local_audit_log::ActiveModel {
+            id: Default::default(),
+            user_id: Set(None),
+            action: Set("charger.disconnected".into()),
+            entity_type: Set(Some("Charger".into())),
+            entity_id: Set(Some(charger_id.clone())),
+            details: Set(Some(details)),
+            created_at: Set(now.clone()),
+        }
+        .insert(db.get_ref())
+        .await;
+        let _ = app.emit(
+            "events-updated",
+            json!({"chargerId":charger_id,"action":"Disconnected"}),
+        );
         let _ = app.emit(
             "charger-state-updated",
             json!({"chargerId":charger_id,"action":"Disconnected"}),

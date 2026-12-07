@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import React from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -76,6 +76,34 @@ const stateClass: Record<string, string> = {
   Faulted: "bg-orange-500/10 text-orange-600",
   Disconnected: "bg-orange-500/10 text-orange-600",
 };
+const occupiedConnectorStatuses = new Set([
+  "Charging",
+  "Preparing",
+  "SuspendedEV",
+  "SuspendedEVSE",
+  "Finishing",
+]);
+const connectorState = (status: string) => {
+  if (occupiedConnectorStatuses.has(status)) {
+    return {
+      label: "Occupied",
+      detail: status,
+      className: "bg-primary/10 text-primary",
+    };
+  }
+  if (status === "Available") {
+    return {
+      label: "Available",
+      detail: status,
+      className: "bg-muted text-muted-foreground",
+    };
+  }
+  return {
+    label: status,
+    detail: status,
+    className: "bg-orange-500/10 text-orange-600",
+  };
+};
 type ChargerDraft = Pick<Charger, "name" | "location" | "faultAlerts"> & {
   auth_password: string;
   connectorTypes: Record<number, string[]>;
@@ -102,6 +130,15 @@ export default function Chargers() {
   const [connectorTypeNotices, setConnectorTypeNotices] = useState<
     Record<string, string>
   >({});
+  useEffect(() => {
+    const currentCharger = chargers.find(
+      (charger) => charger.id === selectedCharger?.id,
+    );
+    if (selectedCharger && (!currentCharger || currentCharger.status === "Disconnected")) {
+      setSelectedCharger(null);
+      setDraft(null);
+    }
+  }, [chargers, selectedCharger]);
   const visible = useMemo(
     () =>
       chargers.filter(
@@ -121,10 +158,11 @@ export default function Chargers() {
       charger.status === "Disconnected" || charger.status === "Faulted",
   ).length;
   const openSettings = (charger: Charger) => {
+    if (charger.status === "Disconnected") return;
     setSelectedCharger(charger);
     setDraft({
       name: charger.name,
-      location: charger.location,
+      location: charger.location ?? "",
       faultAlerts: charger.faultAlerts,
       qrCodes: charger.qrCodes ?? {},
       auth_password: "",
@@ -140,6 +178,13 @@ export default function Chargers() {
   const saveSettings = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!selectedCharger || !draft) return;
+    const currentCharger = useChargerStore
+      .getState()
+      .chargers.find((charger) => charger.id === selectedCharger.id);
+    if (!currentCharger || currentCharger.status === "Disconnected") {
+      closeSettings();
+      return;
+    }
     if (
       selectedCharger.connectors.some(
         (connector) =>
@@ -169,7 +214,7 @@ export default function Chargers() {
           location: draft.location,
           auth_password: draft.auth_password || null,
           fault_alerts: draft.faultAlerts,
-          qr_codes: draft.qrCodes,
+          qr_codes: JSON.stringify(draft.qrCodes),
           connector_types: JSON.stringify(
             selectedCharger.connectors.map(
               (connector) =>
@@ -213,6 +258,7 @@ export default function Chargers() {
             auth_password: newPassword || null,
             is_active: 1,
             is_online: 0,
+            location: null,
             last_heartbeat_at: null,
             last_boot_at: null,
             stop_latency_ms: 3000,
@@ -439,6 +485,7 @@ export default function Chargers() {
               <tr className="border-b">
                 <th className="py-3 font-medium">CHARGER</th>
                 <th className="py-3 font-medium">STATUS</th>
+                <th className="py-3 font-medium">CONNECTORS</th>
                 <th className="py-3 font-medium">OUTPUT</th>
                 <th className="py-3 font-medium">CONNECTION</th>
                 <th className="py-3 font-medium">
@@ -479,6 +526,29 @@ export default function Chargers() {
                       {c.status}
                     </span>
                   </td>
+                  <td className="py-4">
+                    {c.connectors.length > 0 ? (
+                      <div className="flex max-w-64 flex-wrap gap-1">
+                        {c.connectors.map((connector) => {
+                          const state = connectorState(connector.status);
+                          return (
+                            <span
+                              key={connector.id}
+                              aria-label={`Connector ${connector.connector_number}: ${state.label} (${state.detail})`}
+                              title={`${state.label} · ${state.detail}`}
+                              className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] leading-tight font-medium ${state.className}`}
+                            >
+                              C{connector.connector_number} · {state.label}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        No connectors reported
+                      </span>
+                    )}
+                  </td>
                   <td className="py-4 font-mono tabular-nums">{c.power}</td>
                   <td className="py-4 text-muted-foreground">
                     {formatConnection(c.since)}
@@ -487,6 +557,12 @@ export default function Chargers() {
                     <Button
                       variant="outline"
                       size="sm"
+                      disabled={c.status === "Disconnected"}
+                      title={
+                        c.status === "Disconnected"
+                          ? "Settings are unavailable while the charger is disconnected"
+                          : undefined
+                      }
                       onClick={() => openSettings(c)}
                     >
                       <SlidersHorizontalIcon /> Settings
@@ -591,7 +667,11 @@ export default function Chargers() {
                           <Input
                             type={showPassword ? "text" : "password"}
                             className="mt-2 block w-full rounded-lg border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:not-data-focus:outline-none data-focus:outline-2 data-focus:-outline-offset-2 data-focus:outline-ring"
-                            placeholder={selectedCharger ? "Leave blank to keep current password" : "Set OCPP password"}
+                            placeholder={
+                              selectedCharger
+                                ? "Leave blank to keep current password"
+                                : "Set OCPP password"
+                            }
                             value={draft.auth_password}
                             onChange={(event) =>
                               setDraft({
@@ -873,21 +953,27 @@ export default function Chargers() {
                       type={showPassword ? "text" : "password"}
                       autoComplete="new-password"
                       className="block w-full rounded-lg border border-input bg-background px-3 py-2 pr-10 text-sm text-foreground placeholder:text-muted-foreground"
-                      placeholder="Set a password; it won’t be shown again"
                       value={newPassword}
                       onChange={(event) => setNewPassword(event.target.value)}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword(!showPassword)}
-                      aria-label={showPassword ? "Hide password" : "Show password"}
+                      aria-label={
+                        showPassword ? "Hide password" : "Show password"
+                      }
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     >
-                      {showPassword ? <EyeSlashIcon size={18} /> : <EyeIcon size={18} />}
+                      {showPassword ? (
+                        <EyeSlashIcon size={18} />
+                      ) : (
+                        <EyeIcon size={18} />
+                      )}
                     </button>
                   </div>
                   <span className="mt-1 block text-xs text-muted-foreground">
-                    Copy it before adding the charger. The edge server stores only a password hash.
+                    Copy it before adding the charger. The edge server stores
+                    only a password hash.
                   </span>
                 </label>
               </Fieldset>
