@@ -13,6 +13,7 @@ pub mod meter_values;
 pub mod ocpp_message_log;
 pub mod ocpp_transactions;
 pub mod outbox;
+pub mod wallet_overshoots;
 pub mod pending_starts;
 pub mod session_budgets;
 pub mod sessions;

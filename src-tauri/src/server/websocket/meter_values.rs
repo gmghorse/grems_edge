@@ -1,5 +1,5 @@
 use super::common::{db_error, CallError};
-use crate::entities::{connectors, ocpp_transactions, sessions};
+use crate::entities::{connectors, meter_values, ocpp_transactions, sessions};
 use rust_ocpp::v1_6::messages;
 use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseConnection, EntityTrait};
 use serde_json::Value;
@@ -40,10 +40,20 @@ pub(super) async fn save_meter_values(
     let mut energy_interval_wh = 0_i64;
     let mut has_energy_interval = false;
     let mut power_w = None;
+    let mut current_a = None;
+    let mut voltage_v = None;
+    let mut soc_percent = None;
     let mut latest_reading_at = None;
     for value in &request.meter_value {
         latest_reading_at = Some(value.timestamp.to_rfc3339());
+        let mut reading_energy = None;
+        let mut reading_power = None;
+        let mut reading_current = None;
+        let mut reading_voltage = None;
+        let mut reading_soc = None;
         for sample in &value.sampled_value {
+            // Store aggregate readings where a charger reports both totals and phases.
+            if sample.phase.is_some() { continue; }
             let measurand = sample
                 .measurand
                 .as_ref()
@@ -55,7 +65,7 @@ pub(super) async fn save_meter_values(
                         .to_owned()
                 })
                 .unwrap_or_else(|| "Energy.Active.Import.Register".into());
-            let number = sample.value.parse::<f64>().ok();
+            let number = sample.value.parse::<f64>().ok().filter(|n| n.is_finite());
             let unit = sample
                 .unit
                 .as_ref()
@@ -66,6 +76,7 @@ pub(super) async fn save_meter_values(
                 ("Energy.Active.Import.Register", Some(n)) => {
                     let reading = (n * if unit == "kWh" { 1000.0 } else { 1.0 }).round() as i64;
                     energy_register_wh = Some(reading);
+                    reading_energy = Some(reading);
                 }
                 ("Energy.Active.Import.Interval", Some(n)) => {
                     let reading = (n * if unit == "kWh" { 1000.0 } else { 1.0 }).round() as i64;
@@ -75,12 +86,28 @@ pub(super) async fn save_meter_values(
                 ("Power.Active.Import", Some(n)) => {
                     let reading = (n * if unit == "kW" { 1000.0 } else { 1.0 }).round() as i64;
                     power_w = Some(reading);
+                    reading_power = Some(reading);
                 }
+                ("Current.Import", Some(n)) => reading_current = Some(n),
+                ("Voltage", Some(n)) => reading_voltage = Some(n),
+                ("SoC", Some(n)) => reading_soc = Some(n.round() as i64),
                 _ => {}
             }
         }
+        current_a = reading_current.or(current_a);
+        voltage_v = reading_voltage.or(voltage_v);
+        soc_percent = reading_soc.or(soc_percent);
+        if reading_energy.is_some() || reading_power.is_some() || reading_current.is_some() || reading_voltage.is_some() || reading_soc.is_some() {
+            meter_values::ActiveModel {
+                id: Default::default(), session_id: Set(session.id.clone()),
+                measured_at: Set(value.timestamp.to_rfc3339()),
+                energy_wh: Set(reading_energy.map(|n| (n - session.meter_start_wh.unwrap_or_default()).max(0))),
+                power_w: Set(reading_power), current_a: Set(reading_current),
+                voltage_v: Set(reading_voltage), soc_percent: Set(reading_soc),
+            }.insert(db).await.map_err(db_error)?;
+        }
     }
-    if energy_register_wh.is_some() || power_w.is_some() {
+    if energy_register_wh.is_some() || has_energy_interval || power_w.is_some() || current_a.is_some() || voltage_v.is_some() || soc_percent.is_some() {
         let current_energy = session
             .energy_wh
             .or(session.last_energy_wh)

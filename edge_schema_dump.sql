@@ -146,6 +146,17 @@ CREATE TABLE outbox (
                         sent_at     TEXT,
                         acked_at    TEXT
 );
+CREATE TABLE wallet_overshoots (
+    id              TEXT PRIMARY KEY,
+    wallet_id       TEXT NOT NULL,
+    allocation_id   TEXT NOT NULL,
+    session_id      TEXT NOT NULL,
+    currency        TEXT NOT NULL,
+    owed_minor      INTEGER NOT NULL,
+    status          TEXT NOT NULL DEFAULT 'pending',
+    created_at      TEXT NOT NULL,
+    acknowledged_at TEXT
+);
 CREATE INDEX idx_outbox_acked ON outbox(acked_at);
 CREATE TABLE ocpp_message_log (
                                   id          INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -1,5 +1,5 @@
 use super::common::{db_error, CallError};
-use crate::entities::{chargers, connectors, credentials, ocpp_transactions, sessions};
+use crate::entities::{chargers, connectors, credentials, edge_config, ocpp_transactions, outbox, pending_starts, session_budgets, sessions};
 use chrono::{DateTime, NaiveDate, Utc};
 use rust_ocpp::v1_6::messages;
 use sea_orm::{
@@ -34,6 +34,20 @@ pub(super) async fn is_credential_valid(
             }
         })
     }))
+}
+
+pub(super) async fn is_pending_credential(
+    db: &DatabaseConnection,
+    charger_id: &str,
+    id_tag: &str,
+) -> Result<bool, CallError> {
+    let Some(pending) = pending_starts::Entity::find_by_id(id_tag)
+        .one(db).await.map_err(db_error)? else { return Ok(false); };
+    if !DateTime::parse_from_rfc3339(&pending.expires_at).is_ok_and(|expiry| expiry > Utc::now()) {
+        return Ok(false);
+    }
+    Ok(connectors::Entity::find_by_id(pending.connector_id).one(db).await.map_err(db_error)?
+        .is_some_and(|connector| connector.charger_id == charger_id))
 }
 pub(super) async fn update_status(
     db: &DatabaseConnection,
@@ -118,20 +132,8 @@ pub(super) async fn update_status(
         .exec(db)
         .await
         .map_err(db_error)?;
-    if matches!(
-        status.as_str(),
-        "Available" | "Finishing" | "Unavailable" | "Faulted"
-    ) {
-        if let Some(connector) = connectors::Entity::find()
-            .filter(connectors::Column::ChargerId.eq(charger_id))
-            .filter(connectors::Column::ConnectorNumber.eq(request.connector_id as i64))
-            .one(db)
-            .await
-            .map_err(db_error)?
-        {
-            end_active_sessions_for_connectors(db, vec![connector.id], &now, "Other").await?;
-        }
-    }
+    // Connector status alone does not establish the final meter reading.
+    // Keep the session open until StopTransaction supplies it.
     Ok(())
 }
 
@@ -183,9 +185,6 @@ pub(super) async fn start_transaction(
     charger_id: &str,
     request: messages::start_transaction::StartTransactionRequest,
 ) -> Result<Value, CallError> {
-    if !is_credential_valid(db, &request.id_tag).await? {
-        return Ok(json!({"transactionId":0,"idTagInfo":{"status":"Invalid"}}));
-    }
     let connector = connectors::Entity::find()
         .filter(connectors::Column::ChargerId.eq(charger_id))
         .filter(connectors::Column::ConnectorNumber.eq(request.connector_id as i64))
@@ -195,21 +194,51 @@ pub(super) async fn start_transaction(
     let Some(connector) = connector else {
         return Ok(json!({"transactionId":0,"idTagInfo":{"status":"Invalid"}}));
     };
+    let pending = pending_starts::Entity::find_by_id(&request.id_tag)
+        .one(db).await.map_err(db_error)?
+        .filter(|p| p.connector_id == connector.id &&
+            DateTime::parse_from_rfc3339(&p.expires_at).is_ok_and(|expiry| expiry > Utc::now()));
+    if pending.is_none() && !is_credential_valid(db, &request.id_tag).await? {
+        return Ok(json!({"transactionId":0,"idTagInfo":{"status":"Invalid"}}));
+    }
     let now = request.timestamp.to_rfc3339();
-    let session_id = Uuid::now_v7().to_string();
+    let session_id = pending.as_ref().map(|p| p.session_id.clone()).unwrap_or_else(|| Uuid::now_v7().to_string());
+    let cloud_command = if pending.is_some() {
+        crate::entities::inbound_commands::Entity::find().all(db).await.map_err(db_error)?
+            .into_iter().find(|row| row.r#type == "charging.start" &&
+                serde_json::from_str::<Value>(&row.payload).ok().is_some_and(|p| p["session_id"] == session_id))
+    } else { None };
+    let budget_data = cloud_command.as_ref().and_then(|row| serde_json::from_str::<Value>(&row.payload).ok());
+    let hold_id = if pending.is_some() {
+        crate::sync::holds::load(db, &session_id).await
+            .map_err(|error| ("InternalError".into(), error, json!({})))?
+            .map(|state| state.session_id)
+    } else { None };
+    let mut rate = budget_data.as_ref().and_then(|p| p["rate_minor_per_kwh"].as_u64()).map(|n| n as f64);
+    let mut currency = budget_data.as_ref().and_then(|p| p["currency"].as_str()).map(str::to_owned);
+    if pending.is_none() {
+        let local_price = edge_config::Entity::find_by_id("price_minor_per_kwh").one(db).await.map_err(db_error)?
+            .and_then(|row| row.value).and_then(|value| value.parse::<u64>().ok()).filter(|n| *n > 0);
+        rate = local_price.map(|n| n as f64);
+        currency = local_price.map(|_| "NGN".to_owned());
+    }
+    if pending.is_some() && (hold_id.is_none() || rate.is_none() || currency.is_none()) {
+        return Ok(json!({"transactionId":0,"idTagInfo":{"status":"Invalid"}}));
+    }
+    let command_id = cloud_command.map(|row| row.id);
     let session = sessions::ActiveModel {
         id: Set(session_id.clone()),
         connector_id: Set(connector.id.clone()),
-        origin: Set("charger".into()),
+        origin: Set(if pending.is_some() { "cloud" } else { "charger" }.into()),
         billable: Set(1),
-        hold_id: Set(None),
-        command_id: Set(None),
-        id_tag: Set(Some(request.id_tag)),
+        hold_id: Set(hold_id.clone()),
+        command_id: Set(command_id),
+        id_tag: Set(Some(request.id_tag.clone())),
         ocpp_transaction_id: Set(None),
         status: Set("Charging".into()),
         tariff_id: Set(None),
-        rate_snapshot_minor_per_kwh: Set(None),
-        currency: Set(None),
+        rate_snapshot_minor_per_kwh: Set(rate),
+        currency: Set(currency),
         meter_start_wh: Set(Some(request.meter_start as i64)),
         meter_stop_wh: Set(None),
         energy_wh: Set(Some(0)),
@@ -224,6 +253,17 @@ pub(super) async fn start_transaction(
         updated_at: Set(now.clone()),
     };
     session.insert(db).await.map_err(db_error)?;
+    if let Some(hold) = hold_id {
+        if let Some(budget) = session_budgets::Entity::find_by_id(hold).one(db).await.map_err(db_error)? {
+            let mut budget: session_budgets::ActiveModel = budget.into();
+            budget.status = Set(Some("active".into()));
+            budget.updated_at = Set(Some(now.clone()));
+            budget.update(db).await.map_err(db_error)?;
+        }
+    }
+    if pending.is_some() {
+        pending_starts::Entity::delete_by_id(request.id_tag).exec(db).await.map_err(db_error)?;
+    }
     let tx = ocpp_transactions::ActiveModel {
         transaction_id: Default::default(),
         session_id: Set(session_id.clone()),
@@ -263,6 +303,7 @@ pub(super) async fn start_transaction(
 
 pub(super) async fn stop_transaction(
     db: &DatabaseConnection,
+    charger_id: &str,
     request: messages::stop_transaction::StopTransactionRequest,
 ) -> Result<(), CallError> {
     let tx = ocpp_transactions::Entity::find_by_id(request.transaction_id as i64)
@@ -279,23 +320,57 @@ pub(super) async fn stop_transaction(
     let Some(session) = session else {
         return Ok(());
     };
+    if !connectors::Entity::find_by_id(&session.connector_id).one(db).await.map_err(db_error)?
+        .is_some_and(|connector| connector.charger_id == charger_id) || session.ended_at.is_some() {
+        return Ok(());
+    }
     let connector_id = session.connector_id.clone();
+    let session_id = session.id.clone();
+    let hold = session.hold_id.clone();
+    let rate = session.rate_snapshot_minor_per_kwh;
+    let hold_details = if let Some(hold_id) = hold.as_deref() {
+        crate::sync::holds::load(db, hold_id).await.map_err(db_error)?.map(|state| (state.wallet_id, state.allocation_id))
+    } else {
+        None
+    };
     let mut active: sessions::ActiveModel = session.into();
     let ended = request.timestamp.to_rfc3339();
     let start = active.meter_start_wh.clone().unwrap().unwrap_or_default();
+    let stop_reason = request.reason.map(|r| {
+        serde_json::to_value(r).unwrap_or(Value::Null).as_str().unwrap_or("Other").to_owned()
+    });
     active.status = Set("Completed".into());
     active.meter_stop_wh = Set(Some(request.meter_stop as i64));
-    active.energy_wh = Set(Some((request.meter_stop as i64 - start).max(0)));
+    let final_energy = (request.meter_stop as i64 - start).max(0);
+    active.energy_wh = Set(Some(final_energy));
     active.ended_at = Set(Some(ended.clone()));
-    active.stop_reason = Set(request.reason.map(|r| {
-        serde_json::to_value(r)
-            .unwrap_or(Value::Null)
-            .as_str()
-            .unwrap_or("Other")
-            .to_owned()
-    }));
+    active.stop_reason = Set(stop_reason.clone());
     active.updated_at = Set(ended.clone());
     active.update(db).await.map_err(db_error)?;
+    if let (Some(hold), Some(rate)) = (hold, rate) {
+        crate::sync::budget::finalize(db, &hold, final_energy, rate).await.map_err(db_error)?;
+    }
+    let completed_payload = json!({
+        "session_id": session_id,
+        "wallet_id": hold_details.as_ref().map(|details| &details.0),
+        "allocation_id": hold_details.as_ref().map(|details| &details.1),
+        "status": "Completed",
+        "energy_wh": final_energy,
+        "currency": active.currency.clone().unwrap_or(None),
+        "rate_minor_per_kwh": rate,
+        "spent_minor": rate.map(|rate| crate::sync::budget::cost_minor(final_energy, rate)),
+        "ended_at": ended.clone(),
+        "stop_reason": stop_reason
+    }).to_string();
+    outbox::ActiveModel {
+        seq: Default::default(),
+        event_id: Set(uuid::Uuid::now_v7().to_string()),
+        r#type: Set("session.completed".into()),
+        payload: Set(completed_payload),
+        created_at: Set(Utc::now().to_rfc3339()),
+        sent_at: Set(None),
+        acked_at: Set(None),
+    }.insert(db).await.map_err(db_error)?;
     connectors::Entity::update_many()
         .col_expr(
             connectors::Column::Status,

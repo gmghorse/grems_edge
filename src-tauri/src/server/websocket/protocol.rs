@@ -1,7 +1,7 @@
 use super::{
     common::{call_error, db_error, decode, log_message, CallError},
     meter_values::save_meter_values,
-    transactions::{is_credential_valid, start_transaction, stop_transaction, update_status},
+    transactions::{is_credential_valid, is_pending_credential, start_transaction, stop_transaction, update_status},
 };
 use crate::entities::{chargers, connectors, ocpp_transactions, sessions};
 use chrono::Utc;
@@ -179,7 +179,8 @@ pub(super) async fn dispatch(
     match action {
         "Authorize" => {
             let request: messages::authorize::AuthorizeRequest = decode(payload)?;
-            let status = if is_credential_valid(db, &request.id_tag).await? {
+            let status = if is_pending_credential(db, charger_id, &request.id_tag).await?
+                || is_credential_valid(db, &request.id_tag).await? {
                 "Accepted"
             } else {
                 "Invalid"
@@ -327,7 +328,7 @@ pub(super) async fn dispatch(
         }
         "StopTransaction" => {
             let request: messages::stop_transaction::StopTransactionRequest = decode(payload)?;
-            stop_transaction(db, request).await?;
+            stop_transaction(db, charger_id, request).await?;
             Ok(json!({}))
         }
         _ => Err((

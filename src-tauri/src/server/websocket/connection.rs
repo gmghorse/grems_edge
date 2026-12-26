@@ -1,5 +1,10 @@
 use super::protocol::handle_text_message;
-use crate::entities::{chargers, local_audit_log};
+use crate::entities::{chargers, edge_config, local_audit_log};
+use crate::sync::{HEARTBEAT_INTERVAL_KEY, LOCAL_AUTHORIZE_OFFLINE_KEY, METER_INTERVAL_KEY};
+use crate::server::outbound::{ChargerConnections, OutboundCall};
+use std::collections::HashMap;
+use tokio::sync::oneshot;
+use serde_json::Value;
 use actix_web::{
     http::header::{AUTHORIZATION, SEC_WEBSOCKET_PROTOCOL},
     web, App, Error, HttpRequest, HttpServer,
@@ -17,6 +22,7 @@ pub(super) async fn charger_ws(
     body: web::Payload,
     db: web::Data<DatabaseConnection>,
     app: web::Data<AppHandle>,
+    connections: web::Data<ChargerConnections>,
 ) -> Result<actix_web::HttpResponse, Error> {
     let identity = req
         .match_info()
@@ -82,9 +88,40 @@ pub(super) async fn charger_ws(
         actix_ws::handle_with_protocols(&req, body, &["ocpp1.6"])?;
     actix_web::rt::spawn(async move {
         let mut boot_accepted = false;
-        while let Some(Ok(message)) = stream.next().await {
+        let (token, mut calls) = connections.register(&charger_id);
+        let mut pending: HashMap<String, oneshot::Sender<Result<Value, String>>> = HashMap::new();
+        loop {
+            pending.retain(|_, reply| !reply.is_closed());
+            let message = tokio::select! {
+                message = stream.next() => match message { Some(Ok(message)) => message, _ => break },
+                call = calls.recv(), if boot_accepted => {
+                    let Some(OutboundCall { id, action, payload, reply }) = call else { break };
+                    if reply.is_closed() { continue; }
+                    let frame = json!([2, id, action, payload]);
+                    if session.text(frame.to_string()).await.is_err() {
+                        let _ = reply.send(Err("Charger disconnected".into()));
+                        break;
+                    }
+                    super::common::log_message(db.get_ref(), &charger_id, "server_to_charger", &action, &id, &payload).await;
+                    pending.insert(id, reply);
+                    continue;
+                }
+            };
             match message {
                 Message::Text(text) => {
+                    if let Ok(frame) = serde_json::from_str::<Value>(&text) {
+                        if matches!(frame.get(0).and_then(Value::as_u64), Some(3 | 4)) {
+                            if let Some(id) = frame.get(1).and_then(Value::as_str) {
+                                if let Some(reply) = pending.remove(id) {
+                                    let result = if frame[0] == 3 && frame.get(2).is_some_and(Value::is_object) {
+                                        Ok(frame[2].clone())
+                                    } else { Err(format!("OCPP call failed: {frame}")) };
+                                    let _ = reply.send(result);
+                                }
+                            }
+                            continue;
+                        }
+                    }
                     if let Some(reply) = handle_text_message(
                         &text,
                         &charger_id,
@@ -94,8 +131,35 @@ pub(super) async fn charger_ws(
                     )
                     .await
                     {
+                        let accepted_boot = serde_json::from_str::<Value>(&reply).ok().is_some_and(|frame|
+                            frame.get(2).is_some_and(|payload| payload["status"] == "Accepted"));
                         if session.text(reply).await.is_err() {
                             break;
+                        }
+                        let action = serde_json::from_str::<Value>(&text).ok()
+                            .and_then(|frame| frame.get(2).and_then(Value::as_str).map(str::to_owned));
+                        if action.as_deref() == Some("BootNotification") && accepted_boot {
+                            let allow_offline = edge_config::Entity::find_by_id(LOCAL_AUTHORIZE_OFFLINE_KEY)
+                                .one(db.get_ref()).await.ok().flatten().and_then(|row| row.value)
+                                .is_some_and(|value| value == "true");
+                            let heartbeat = edge_config::Entity::find_by_id(HEARTBEAT_INTERVAL_KEY)
+                                .one(db.get_ref()).await.ok().flatten().and_then(|row| row.value)
+                                .and_then(|value| value.parse::<u64>().ok()).unwrap_or(300);
+                            let meter_interval = edge_config::Entity::find_by_id(METER_INTERVAL_KEY)
+                                .one(db.get_ref()).await.ok().flatten().and_then(|row| row.value)
+                                .and_then(|value| value.parse::<u64>().ok()).unwrap_or(60);
+                            for (key, value) in [
+                                ("LocalAuthorizeOffline", allow_offline.to_string()),
+                                ("HeartbeatInterval", heartbeat.to_string()),
+                                ("MeterValueSampleInterval", meter_interval.to_string()),
+                            ] {
+                                let configuration = json!([2, uuid::Uuid::now_v7().to_string(), "ChangeConfiguration", {
+                                    "key": key, "value": value
+                                }]);
+                                if session.text(configuration.to_string()).await.is_err() {
+                                    break;
+                                }
+                            }
                         }
                     }
                 }
@@ -109,6 +173,8 @@ pub(super) async fn charger_ws(
                 _ => {}
             }
         }
+        for (_, reply) in pending { let _ = reply.send(Err("Charger disconnected".into())); }
+        if !connections.unregister(&charger_id, &token) { return; }
         let now = Utc::now().to_rfc3339();
         // if let Err(error) =
         //     end_active_sessions_for_charger(db.get_ref(), &charger_id, &now, "Other").await
@@ -152,11 +218,12 @@ pub(super) async fn charger_ws(
     Ok(response)
 }
 
-pub async fn start_server(db: DatabaseConnection, app: AppHandle) -> std::io::Result<()> {
+pub async fn start_server(db: DatabaseConnection, app: AppHandle, connections: ChargerConnections) -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(db.clone()))
             .app_data(web::Data::new(app.clone()))
+            .app_data(web::Data::new(connections.clone()))
             .route("/ocpp/{charger_id}", web::get().to(charger_ws))
     })
     .bind(("0.0.0.0", 9000))?

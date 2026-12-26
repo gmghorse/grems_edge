@@ -527,7 +527,9 @@ export default function Chargers() {
                     </span>
                   </td>
                   <td className="py-4">
-                    {c.connectors.length > 0 ? (
+                    {c.is_online === 0 ? (
+                      <span className="text-xs text-muted-foreground">—</span>
+                    ) : c.connectors.length > 0 ? (
                       <div className="flex max-w-64 flex-wrap gap-1">
                         {c.connectors.map((connector) => {
                           const state = connectorState(connector.status);
