@@ -59,7 +59,7 @@ The cloud should acknowledge each completion after persisting it:
 
 The edge sends each completion as:
 
-`{"type":"session.completed","session_id":"edge-session-001","status":"Completed","energy_wh":4000,"ended_at":"2026-11-30T12:15:00Z","stop_reason":"Local"}`
+`{"type":"session.completed","session_id":"edge-session-001","status":"Completed","wallet_id":"wallet-001","allocation_id":"allocation-001","currency":"NGN","energy_wh":4000,"rate_minor_per_kwh":25000,"spent_minor":100000,"ended_at":"2026-11-30T12:15:00Z","stop_reason":"Local"}`
 
 {"type":"session.completed.ack","session_id":"edge-session-001"}
 
@@ -105,11 +105,6 @@ Persist or deduplicate the completion using `session_id`, then acknowledge it:
 
 `{"type":"session.completed.ack","session_id":"edge-session-001"}`
 
-### `balance.overshoot`
-
-Record `owed_minor` against the wallet, then acknowledge the debt record:
-
-`{"type":"balance.overshoot.ack","session_id":"edge-session-001"}`
 
 ### `wallet.allocation.result`
 
@@ -283,9 +278,8 @@ The edge may still process wallet allocations and charging budgets internally,
 but wallet balances and settlement records are not included in `edge.status`.
 The cloud should use the charger and active-session data only for this snapshot.
 
-Note: `balance.overshoot` messages and acknowledgements are no longer used.
-Overshoot debt is derived from `spent_minor` in the detailed
-`session.completed` message.
+If final usage exceeds the wallet allocation, the cloud derives the owed amount
+by comparing `spent_minor` in the completion record with its allocation limit.
 
 ## Complete message reference
 
@@ -296,12 +290,9 @@ Overshoot debt is derived from `spent_minor` in the detailed
 ```
 
 ```json
-{"type":"session.completed","session_id":"edge-session-001","status":"Completed","energy_wh":4000,"ended_at":"2026-11-30T12:15:00Z","stop_reason":"Local"}
+{"type":"session.completed","session_id":"edge-session-001","status":"Completed","wallet_id":"wallet-001","allocation_id":"allocation-001","currency":"NGN","energy_wh":4000,"rate_minor_per_kwh":25000,"spent_minor":100000,"ended_at":"2026-11-30T12:15:00Z","stop_reason":"Local"}
 ```
 
-```json
-{"type":"balance.overshoot","wallet_id":"wallet-001","allocation_id":"allocation-001","session_id":"edge-session-001","currency":"NGN","owed_minor":5000}
-```
 
 ```json
 {"type":"wallet.allocation.result","request_id":"alloc-001","status":"accepted","error":null}
@@ -325,9 +316,6 @@ Overshoot debt is derived from `spent_minor` in the detailed
 {"type":"session.completed.ack","session_id":"edge-session-001"}
 ```
 
-```json
-{"type":"balance.overshoot.ack","session_id":"edge-session-001"}
-```
 
 ```json
 {"type":"wallet.allocate","request_id":"alloc-001","wallet_id":"wallet-001","allocation_id":"allocation-001","currency":"NGN","limit_minor":1000000}
